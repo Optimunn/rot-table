@@ -33,18 +33,21 @@ typedef enum click_e
 #define PIN_ZERO 7
 #define PIN_BT2 6
 
-#define STEP_IN_ONE 200
+#define STEP_IN_ONE 20
+#define DMC_FOR_UP 10
+
 #define DIV 16
 #define DIV_ADD DIV
-#define STEP_NUM STEP_IN_ONE * DIV
+#define STEP_NUM STEP_IN_ONE *DIV
 
 #define DELAY_D 100 * 1000
 
-#define COUNT_MIN 1
-#define COUNT_MAX 35
+#define COUNT_MIN 10
+#define COUNT_MAX 350
 #define COUNT_STEP 1
 
 void set_pwm_freq_50_duty(uint pin, uint32_t freq);
+void ret_float_array(char *const output, const uint16_t value);
 void setup_two_hardware_timers(void);
 
 static void pin_set_s(uint gpio, uint s)
@@ -61,9 +64,9 @@ static void pin_button_s(uint gpio)
     gpio_pull_up(gpio);
 }
 
-volatile uint16_t target_freq = 3;
-volatile uint16_t prom_freq = 3;
-uint32_t cur_steps = STEP_NUM;
+volatile uint16_t target_freq = 30;
+volatile uint16_t prom_freq = 30;
+uint32_t cur_steps = STEP_NUM * DMC_FOR_UP;
 uint32_t set_steps = 0;
 
 uint16_t button_tick, button2_tick = 0;
@@ -80,7 +83,7 @@ static void alarm_irq_handler_0(void)
         (cur_steps < set_steps) ? (cur_steps += div_add) : (cur_steps -= div_add);
         set_pwm_freq_50_duty(PIN_PWM, cur_steps);
     }
-    if(sleep_lock && target_freq == cur_steps / STEP_IN_ONE / DIV)
+    if (sleep_lock && target_freq == cur_steps / STEP_IN_ONE / DIV)
     {
         sleep_state = 1;
         sleep_lock = 0;
@@ -123,23 +126,18 @@ static void alarm_irq_handler_1(void)
     }
     else if (active_button == LONG_CLICK)
     {
-        static uint8_t time_tics = 0;
-
         active_button = NO_CLICK;
-        constexpr uint8_t div_val = 100000 / INTERVAL_US_1;
-        if (time_tics == div_val)
-        {
-            add_cnt();
-            time_tics = 0;
-        }
-        time_tics++;
+        add_cnt();
     }
 
     if (active2_button == SHORT_CLICK && !button2_tick)
     {
-        active2_button = NO_CLICK;
-        target_freq = prom_freq;
-        set_steps = STEP_NUM * target_freq;
+        if (!sleep_state)
+        {
+            active2_button = NO_CLICK;
+            target_freq = prom_freq;
+            set_steps = STEP_NUM * target_freq;
+        }
     }
     else if (active2_button == LONG_CLICK && !button2_tick)
     {
@@ -155,7 +153,7 @@ static void alarm_irq_handler_1(void)
         else
         {
             prom_freq = cur_steps / STEP_IN_ONE / DIV;
-            target_freq = 1;
+            target_freq = 10;
             sleep_lock = 1;
             div_add = DIV_ADD << 1;
             set_steps = STEP_NUM * target_freq;
@@ -175,7 +173,8 @@ int main()
     busy_wait_ms(100);
 
     setup_two_hardware_timers();
-    set_steps = STEP_NUM;
+    set_steps = STEP_NUM * DMC_FOR_UP;
+    cur_steps = STEP_NUM * DMC_FOR_UP;
     div_add = DIV_ADD;
 
     gpio_set_function(PIN_PWM, GPIO_FUNC_PWM);
@@ -184,7 +183,7 @@ int main()
     pin_button_s(PIN_BT2);
     pin_set_s(PIN_ZERO, 0);
     pin_set_s(PIN_DIR, 0);
-    
+
     sleep_state = 1;
     pin_set_s(PIN_EN, 1);
 
@@ -201,7 +200,7 @@ int main()
     // display.sendBuffer();
     // busy_wait_us(1000000);
 
-    char dta_[3] = "30";
+    char dta_[5] = "3.00";
     uint64_t time_display = time_us_64();
 
     for (;;)
@@ -219,22 +218,17 @@ int main()
             }
             else
             {
-                dta_[0] = (prom_freq / 10) + '0';
-                dta_[1] = (prom_freq % 10) + '0';
-                dta_[2] = '\0';
-                ps06::drawText(&display, font_12x16, "SET :", 0, 0);
-                ps06::drawText(&display, font_12x16, dta_, 64, 0);
+                ret_float_array(dta_, prom_freq);
+                ps06::drawText(&display, font_8x8, "SET :", 0, 2);
+                ps06::drawText(&display, font_12x16, dta_, 42, 0);
                 ps06::drawText(&display, font_8x8, "/SEC", 96, 0);
-                uint8_t st = cur_steps / STEP_IN_ONE / DIV;
-                dta_[0] = (st / 10) + '0';
-                dta_[1] = (st % 10) + '0';
-                dta_[2] = '\0';
-                ps06::drawText(&display, font_12x16, "REAL:", 0, 16);
-                ps06::drawText(&display, font_12x16, dta_, 64, 16);
+                uint16_t st = cur_steps / STEP_IN_ONE / DIV;
+                ret_float_array(dta_, st);
+                ps06::drawText(&display, font_8x8, "REAL:", 0, 18);
+                ps06::drawText(&display, font_12x16, dta_, 42, 16);
                 ps06::drawText(&display, font_8x8, "/SEC", 96, 16);
             }
             // printf("t %u\n", time_us_32()-l);
-
             display.sendBuffer();
         }
     }
@@ -287,4 +281,39 @@ void setup_two_hardware_timers(void)
     irq_set_exclusive_handler(ALARM_IRQ_1, alarm_irq_handler_1);
     irq_set_enabled(ALARM_IRQ_1, true);
     timer_hw->alarm[ALARM_NUM_1] = (uint32_t)(timer_hw->timerawl + INTERVAL_US_1);
+}
+
+void ret_float_array(char *const output, const uint16_t value)
+{
+    uint8_t q = (uint8_t)(value / 10);
+    uint8_t r = (uint8_t)(value - q * 10);
+
+    if (value < 100)
+    {
+        output[0] = '0' + q;
+        output[1] = '.';
+        output[2] = '0' + r;
+        output[3] = '0';
+    }
+    else
+    {
+        if (q >= 30)
+        {
+            output[0] = '3';
+            output[1] = '0' + (q - 30);
+        }
+        else if (q >= 20)
+        {
+            output[0] = '2';
+            output[1] = '0' + (q - 20);
+        }
+        else
+        {
+            output[0] = '1';
+            output[1] = '0' + (q - 10);
+        }
+        output[2] = '.';
+        output[3] = '0' + r;
+    }
+    output[4] = '\0';
 }
